@@ -1,0 +1,684 @@
+---
+title: "Practical 4 – Genetic Diversity"
+format: html
+editor: visual
+---
+
+## Packages
+
+```{r}
+library(tidyverse)
+library(dartRverse)
+gl.set.verbosity(0)
+```
+
+## Folders and paths
+
+```{r}
+data_dir <- "../practical3/data"
+datasets <- "../practical3/results"
+
+dir.create("results", showWarnings = FALSE)
+
+exe <- ifelse(.Platform$OS.type == "windows", ".exe", "")
+
+plink2_path <- normalizePath(
+  file.path(data_dir, paste0("plink2", exe)),
+  mustWork = FALSE
+)
+
+file.exists(plink2_path)
+file.exists(file.path(datasets, "eagle_qc.bed"))
+file.exists(file.path(datasets, "eagle_qc.bim"))
+file.exists(file.path(datasets, "eagle_qc.fam"))
+
+
+```
+
+## Country colours
+
+```{r}
+country_colours <- c(
+  IS = "#0072B2",  # Iceland
+  GL = "#009E73",  # Greenland
+  NO = "#D55E00",  # Norway
+  DK = "#E69F00",  # Denmark
+  ES = "#CC79A7",  # Estonia
+  TU = "#7F7F7F"   # Turkey
+)
+```
+
+## Export the PLINK dataset
+
+```{r}
+if (!file.exists("results/eagle_qc.raw")) {
+
+  status <- system2(plink2_path, c(
+    "--bfile", shQuote(file.path(datasets, "eagle_qc")),
+    "--chr-set", "26",
+    "--export", "A", "spaces",
+    "--out", "results/eagle_qc"),
+    stdout = TRUE, stderr = TRUE)
+
+  if (!file.exists("results/eagle_qc.raw")) {
+    stop(paste(status, collapse = "\n"))
+  }
+}
+
+file.exists("results/eagle_qc.raw")
+```
+
+## Reading into a genlight object
+
+```{r}
+eagles <- read.PLINK("results/eagle_qc.raw", quiet = TRUE)
+
+eagles
+
+table(pop(eagles))
+
+head(indNames(eagles), 10)
+```
+
+## Subsample of 10,000 SNPs
+
+```{r}
+set.seed(2026)
+
+eagles10 <- gl.subsample.loc(eagles, n = 10000, replace = FALSE)
+
+eagles10 <- gl.compliance.check(eagles10)
+
+eagles10
+```
+
+## Drop small groups
+
+```{r}
+groups <- c("IS_Con", "GL_Con", "GL_His",
+            "NO_Con", "NO_His", "DK_Con", "DK_His")
+
+eagles10 <- gl.keep.pop(eagles10, pop.list = groups, recalc = TRUE)
+
+eagles10
+```
+
+## Contemporary and historical samples
+
+```{r}
+groups_contemporary <- c("IS_Con", "GL_Con", "NO_Con", "DK_Con")
+
+groups_historical <- c("GL_His", "NO_His", "DK_His")
+
+eagles_contemporary <- gl.keep.pop(eagles10,
+  pop.list = groups_contemporary, recalc = TRUE)
+
+eagles_historical <- gl.keep.pop(eagles10,
+  pop.list = groups_historical, recalc = TRUE)
+```
+
+**Can we determine whether genetic diversity in Iceland has declined over the last 100 years? Which island population can we use instead?**
+
+No, because Iceland has only two historical samples, which is too few for a reliable comparison. We can use Greenland instead, since it has enough historical and contemporary samples.
+
+## Allele frequencies
+
+```{r}
+frequencies <- gl.alf(eagles10[, 1:10])
+frequencies
+
+barplot(t(as.matrix(frequencies)),
+        las = 2,
+        cex.names = 0.6,
+        ylab = "Frequency",
+        main = "Allele frequencies")
+```
+
+## Hardy–Weinberg equilibrium
+
+```{r}
+hwe_contemporary <- gl.report.hwe(eagles_contemporary, subset = "each")
+
+hwe_historical <- gl.report.hwe(eagles_historical, subset = "each")
+
+hwe_populations <- bind_rows(hwe_contemporary, hwe_historical)
+
+count(hwe_populations, Population)
+```
+
+## The Wahlund effect
+
+```{r}
+hwe_all <- gl.report.hwe(eagles10, subset = "all")
+
+nrow(hwe_all)
+```
+
+## Heatmap
+
+```{r}
+hwe_heatmap <- gl.hwe.pop(eagles10)
+```
+
+**Why does DK_His have no pink SNPs, even though some points are far from the parabola?**
+
+DK_His has only four individuals and many missing genotypes. Therefore, the HWE test has low statistical power and cannot easily detect significant deviations in small populations.
+
+## Heterozygosity and FIS
+
+```{r}
+heterozygosity <- gl.report.heterozygosity(
+  eagles10, plot.display = FALSE
+)
+
+colours_contemporary <- country_colours[
+  str_sub(popNames(eagles_contemporary), 1, 2)
+]
+
+gl.report.heterozygosity(
+  eagles_contemporary,
+  plot.colors.pop = colours_contemporary,
+  verbose = 1
+)
+
+colours_historical <- country_colours[
+  str_sub(popNames(eagles_historical), 1, 2)
+]
+
+gl.report.heterozygosity(
+  eagles_historical,
+  plot.colors.pop = colours_historical,
+  verbose = 1
+)
+```
+
+## Heterozygosity by group
+
+```{r}
+het_table <- dplyr::select(
+  heterozygosity, pop, n.Ind, polyLoc, monoLoc,
+  Ho, He, uHe, FIS
+)
+
+het_table <- het_table[match(groups, het_table$pop), ]
+
+knitr::kable(
+  het_table, digits = 3, row.names = FALSE,
+  caption = "Heterozygosity by group (10,000 SNPs)."
+)
+```
+
+**3. Why is the island–mainland difference in heterozygosity so large?**
+
+Island populations are smaller and more isolated. Genetic drift, founder effects, population bottlenecks and limited gene flow reduce their genetic diversity.
+
+**4. FIS is near zero even in Iceland. Does that mean there is no inbreeding?**
+
+No. FIS compares observed and expected heterozygosity within a population. Even when FIS is close to zero, some individuals may still have related parents.
+
+## Inbreeding per individual
+
+```{r}
+het_individuals <- gl.report.heterozygosity(
+  eagles10,
+  method = "ind",
+  verbose = 1
+)
+
+head(het_individuals)
+```
+
+## Individual inbreeding coefficients
+
+```{r}
+inbreeding <- tibble::tibble(
+  individual = het_individuals$ind.name,
+  Ho = het_individuals$Ho
+)
+
+inbreeding$group <- as.character(pop(eagles10))[
+  match(inbreeding$individual, indNames(eagles10))
+]
+
+inbreeding$uHe_group <- heterozygosity$uHe[
+  match(inbreeding$group, heterozygosity$pop)
+]
+
+inbreeding$F <- 1 - inbreeding$Ho / inbreeding$uHe_group
+
+inbreeding$country <- substr(inbreeding$group, 1, 2)
+
+head(dplyr::arrange(inbreeding, dplyr::desc(F)), 5)
+```
+
+**5. Which eagle has the highest F, and why is its group's FIS still near zero?**
+
+A6512 from contemporary Iceland has the highest F (0.293). Most other individuals have low inbreeding coefficients, so the group average remains close to zero.
+
+**6. What does a negative individual F mean?**
+
+It means that the individual has more heterozygous SNPs than expected in its population.
+
+## How filters affect diversity measures
+
+**Predictions**
+
+1.  Mean Ho and uHe per SNP will increase because rare alleles are removed.
+2.  The sum of uHe will decrease because fewer SNPs remain.
+3.  FIS will remain approximately the same.
+4.  The increase in mean heterozygosity will be larger in island populations, while the decrease in total diversity will be larger in mainland populations.
+
+## Applying the MAF filter
+
+```{r}
+bim_maf <- readr::read_table(
+  file.path(datasets, "eagle_qc_maf05.bim"),
+  col_names = FALSE,
+  col_types = readr::cols(.default = "c")
+)
+
+head(bim_maf$X2)
+
+nrow(bim_maf)
+
+snp_names <- stringr::str_remove(locNames(eagles10), "_[^_]+$")
+
+in_maf <- snp_names %in% bim_maf$X2
+
+eagles10_maf <- gl.keep.loc(
+  eagles10,
+  loc.list = locNames(eagles10)[in_maf]
+)
+
+nLoc(eagles10_maf)
+```
+
+## Comparison before and after MAF filtering
+
+```{r}
+het_maf <- gl.report.heterozygosity(
+  eagles10_maf, plot.display = FALSE
+)
+
+het_maf <- het_maf[match(groups, het_maf$pop), ]
+
+filters <- tibble::tibble(
+  group = groups,
+  Ho_no = het_table$Ho,
+  Ho_maf = het_maf$Ho,
+  uHe_no = het_table$uHe,
+  uHe_maf = het_maf$uHe,
+  FIS_no = het_table$FIS,
+  FIS_maf = het_maf$FIS,
+  sum_no = het_table$uHe * nLoc(eagles10),
+  sum_maf = het_maf$uHe * nLoc(eagles10_maf)
+)
+
+filters$uHe_change <- 100 * (filters$uHe_maf / filters$uHe_no - 1)
+
+filters$sum_change <- 100 * (filters$sum_maf / filters$sum_no - 1)
+
+knitr::kable(filters, digits = 3,
+  caption = "Comparison of genetic diversity before and after MAF filtering.")
+```
+
+## Effect of MAF filtering
+
+```{r}
+filters_plot <- tibble::tibble(
+  group = rep(groups, times = 4),
+  dataset = rep(c("eagle_qc", "eagle_qc_maf05",
+                  "eagle_qc", "eagle_qc_maf05"), each = 7),
+  measure = rep(c("Mean uHe per SNP",
+                  "Sum of uHe across SNPs"), each = 14),
+  value = c(filters$uHe_no, filters$uHe_maf,
+            filters$sum_no, filters$sum_maf)
+)
+
+filters_plot$country <- substr(filters_plot$group, 1, 2)
+
+ggplot(filters_plot, aes(x = group, y = value,
+                         fill = country, alpha = dataset)) +
+  geom_col(position = "dodge") +
+  facet_wrap(~ measure, ncol = 1, scales = "free_y") +
+  scale_x_discrete(limits = groups) +
+  scale_fill_manual(values = country_colours) +
+  scale_alpha_manual(values = c(eagle_qc = 1,
+                                eagle_qc_maf05 = 0.4)) +
+  labs(x = NULL, y = NULL, fill = "Country", alpha = "Dataset") +
+  theme_minimal()
+```
+
+## Norway and Iceland comparison
+
+```{r}
+ratio_before <- filters$uHe_no[filters$group == "NO_Con"] /
+  filters$uHe_no[filters$group == "IS_Con"]
+
+ratio_after <- filters$uHe_maf[filters$group == "NO_Con"] /
+  filters$uHe_maf[filters$group == "IS_Con"]
+
+ratio_before
+ratio_after
+```
+
+**7. Did the results match your predictions?**
+
+Yes. Mean heterozygosity increased, total diversity decreased and FIS remained almost unchanged.
+
+**8. On which dataset is the mainland–island difference smaller?**
+
+The ratio decreased from approximately 2.35 to 2.20. The difference is smaller after MAF filtering.
+
+**9. Why does MAF filtering affect diversity measures more than PCA and ADMIXTURE?**
+
+PCA and ADMIXTURE can identify population structure using common variants. Diversity measurements also depend on rare alleles, so removing them changes the results.
+
+## Allelic richness and rarefaction
+
+```{r}
+individuals <- tibble::tibble(
+  iid = indNames(eagles10),
+  group = as.character(pop(eagles10))
+)
+
+set.seed(2026)
+
+drawn <- dplyr::slice_sample(
+  dplyr::group_by(individuals, group), n = 4
+)
+
+dplyr::count(drawn, group)
+
+eagles_4 <- gl.keep.ind(
+  eagles10, ind.list = drawn$iid, recalc = TRUE
+)
+
+het_4 <- gl.report.heterozygosity(
+  eagles_4, plot.display = FALSE
+)
+
+het_4$allelic_richness <- 1 + het_4$polyLoc / het_4$n.Loc
+
+richness <- het_4[match(groups, het_4$pop),
+                  c("pop", "polyLoc", "allelic_richness")]
+
+knitr::kable(richness, digits = 3, row.names = FALSE,
+             caption = "Allelic richness with four individuals per group.")
+```
+
+## Allelic richness graph
+
+```{r}
+richness$country <- substr(richness$pop, 1, 2)
+
+ggplot(richness, aes(x = pop, y = allelic_richness,
+                     fill = country)) +
+  geom_col() +
+  scale_x_discrete(limits = groups) +
+  scale_fill_manual(values = country_colours) +
+  coord_cartesian(ylim = c(1, 2)) +
+  labs(x = NULL, y = "Allelic richness (4 individuals)",
+       fill = "Country") +
+  theme_minimal()
+```
+
+## Historical vs contemporary samples
+
+```{r}
+temporal <- dplyr::left_join(het_table, richness, by = "pop")
+
+temporal$country <- substr(temporal$pop, 1, 2)
+
+temporal$period <- ifelse(
+  endsWith(as.character(temporal$pop), "His"),
+  "historical", "contemporary"
+)
+
+temporal <- dplyr::filter(
+  temporal, country %in% c("GL", "NO", "DK")
+)
+
+knitr::kable(
+  dplyr::select(temporal, country, period, n.Ind,
+                uHe, allelic_richness),
+  digits = 3,
+  caption = "Diversity of historical and contemporary samples."
+)
+```
+
+**10. Why did genetic diversity in Greenland barely change despite its small population?**
+
+Eagles have a long generation time of about eight years. Only around 12 generations passed in 100 years, so genetic drift may have had limited time to reduce heterozygosity.
+
+**11. Why is contemporary uHe lower than historical uHe in Denmark?**
+
+White-tailed eagles disappeared as a breeding population in Denmark in the early 20th century and became established again in the 1990s. The founder effect could explain lower diversity. However, the historical sample contains only four individuals and many missing genotypes, making the comparison less reliable.
+
+## Site frequency spectrum (SFS)
+
+```{r}
+iceland <- gl.keep.pop(
+  eagles10, pop.list = "IS_Con", recalc = TRUE
+)
+
+iceland <- gl.filter.callrate(
+  iceland, method = "loc", threshold = 1,
+  recalc = TRUE, plot.display = FALSE
+)
+
+nInd(iceland)
+nLoc(iceland)
+sfs <- dartR.popgen::gl.sfs(iceland)
+sfs
+```
+
+## Comparison with neutral expectation
+
+```{r}
+copies <- 2 * nInd(iceland)
+
+sfs_table <- tibble::tibble(
+  copies_i = 1:(copies / 2),
+  snps = as.numeric(sfs[-1])
+)
+
+S <- sum(sfs_table$snps)
+S
+
+sfs_table$weight <- 1 / sfs_table$copies_i +
+  1 / (copies - sfs_table$copies_i)
+
+sfs_table$weight[sfs_table$copies_i == copies / 2] <-
+  1 / (copies / 2)
+
+sfs_table$expected <- S * sfs_table$weight /
+  sum(sfs_table$weight)
+
+ggplot(sfs_table, aes(x = copies_i)) +
+  geom_col(aes(y = snps), fill = "#0072B2") +
+  geom_line(aes(y = expected), colour = "#C62828") +
+  geom_point(aes(y = expected), colour = "#C62828") +
+  labs(x = "Number of copies of the rarer allele",
+       y = "Number of SNPs") +
+  theme_minimal()
+```
+
+## Nucleotide diversity and Watterson's theta
+
+```{r}
+sfs_table$contribution <- 2 * sfs_table$copies_i *
+  (copies - sfs_table$copies_i) /
+  (copies * (copies - 1))
+
+pi_set <- sum(sfs_table$snps * sfs_table$contribution)
+pi_set
+
+a1 <- sum(1 / (1:(copies - 1)))
+
+theta_W <- S / a1
+theta_W
+```
+
+## Tajima's D
+
+```{r}
+a2 <- sum(1 / (1:(copies - 1))^2)
+
+b1 <- (copies + 1) / (3 * (copies - 1))
+
+b2 <- 2 * (copies^2 + copies + 3) /
+  (9 * copies * (copies - 1))
+
+c1 <- b1 - 1 / a1
+
+c2 <- b2 - (copies + 2) / (a1 * copies) +
+  a2 / a1^2
+
+e1 <- c1 / a1
+e2 <- c2 / (a1^2 + a2)
+
+D <- (pi_set - theta_W) /
+  sqrt(e1 * S + e2 * S * (S - 1))
+
+D
+```
+
+## Greenland – SFS and Tajima's D
+
+```{r}
+greenland <- gl.keep.pop(
+  eagles10, pop.list = "GL_Con", recalc = TRUE
+)
+
+greenland <- gl.filter.callrate(
+  greenland, method = "loc", threshold = 1,
+  recalc = TRUE, plot.display = FALSE
+)
+
+nInd(greenland)
+nLoc(greenland)
+
+sfs_GL <- dartR.popgen::gl.sfs(greenland)
+
+copies_GL <- 2 * nInd(greenland)
+
+sfs_GL_table <- tibble::tibble(
+  copies_i = 1:(copies_GL / 2),
+  snps = as.numeric(sfs_GL[-1])
+)
+
+S_GL <- sum(sfs_GL_table$snps)
+
+sfs_GL_table$contribution <- 2 * sfs_GL_table$copies_i *
+  (copies_GL - sfs_GL_table$copies_i) /
+  (copies_GL * (copies_GL - 1))
+
+pi_GL <- sum(sfs_GL_table$snps * sfs_GL_table$contribution)
+
+a1_GL <- sum(1 / (1:(copies_GL - 1)))
+a2_GL <- sum(1 / (1:(copies_GL - 1))^2)
+
+theta_GL <- S_GL / a1_GL
+
+b1_GL <- (copies_GL + 1) / (3 * (copies_GL - 1))
+b2_GL <- 2 * (copies_GL^2 + copies_GL + 3) /
+  (9 * copies_GL * (copies_GL - 1))
+
+c1_GL <- b1_GL - 1 / a1_GL
+c2_GL <- b2_GL - (copies_GL + 2) /
+  (a1_GL * copies_GL) + a2_GL / a1_GL^2
+
+e1_GL <- c1_GL / a1_GL
+e2_GL <- c2_GL / (a1_GL^2 + a2_GL)
+
+D_GL <- (pi_GL - theta_GL) /
+  sqrt(e1_GL * S_GL + e2_GL * S_GL * (S_GL - 1))
+
+comparison <- data.frame(
+  Population = c("Iceland", "Greenland"),
+  Individuals = c(nInd(iceland), nInd(greenland)),
+  SNPs = c(nLoc(iceland), nLoc(greenland)),
+  S = c(S, S_GL),
+  Pi = c(pi_set, pi_GL),
+  Theta = c(theta_W, theta_GL),
+  Tajima_D = c(D, D_GL)
+)
+
+knitr::kable(comparison, digits = 3)
+```
+
+**12. Compare the results for Greenland and Iceland. What must be changed in the code?**
+
+We change the population from IS_Con to GL_Con and recalculate the number of allele copies (24 instead of 50).
+
+Greenland has higher nucleotide diversity (888.830) and Watterson's theta (706.694) than Iceland (750.735 and 558.581). However, Tajima's D is lower in Greenland (1.046) than in Iceland (1.260).
+
+We cannot directly compare the summed nucleotide diversity because the populations have different sample sizes and different sets of SNPs after filtering.
+
+## Rarefaction with a different seed
+
+```{r}
+set.seed(123)
+
+drawn_new <- dplyr::slice_sample(
+  dplyr::group_by(individuals, group), n = 4
+)
+
+eagles_new <- gl.keep.ind(
+  eagles10, ind.list = drawn_new$iid, recalc = TRUE
+)
+
+het_new <- gl.report.heterozygosity(
+  eagles_new, plot.display = FALSE
+)
+
+het_new$allelic_richness <- 1 + het_new$polyLoc / het_new$n.Loc
+
+richness_new <- het_new[match(groups, het_new$pop),
+                        c("pop", "allelic_richness")]
+
+knitr::kable(richness_new, digits = 3)
+```
+
+## Final exercises
+
+```{r}
+original_order <- as.character(
+  richness$pop[order(-richness$allelic_richness)]
+)
+
+new_order <- as.character(
+  richness_new$pop[order(-richness_new$allelic_richness)]
+)
+
+group_sizes <- table(as.character(pop(eagles10)))
+
+dropped_groups <- names(group_sizes[group_sizes < 7])
+```
+
+**1. Does changing the random seed change the order of groups?**
+
+`r if (identical(original_order, new_order)) "The order remained the same." else "The order changed."` This is because different random samples can contain different rare alleles.
+
+**2. Which groups must be removed when using seven individuals?**
+
+The following groups have fewer than seven individuals and must be excluded: `r paste(dropped_groups, collapse = ", ")`.
+
+**3. How did Hansen et al. (2023) measure diversity? Do our results agree?**
+
+Hansen et al. measured genetic diversity using heterozygosity and genetic differences between individuals. They also compared historical and contemporary samples. Our results agree with their main findings because island populations have lower genetic diversity than mainland populations. Greenland and Norway show relatively small changes over time. \## Save results
+
+```{r}
+readr::write_csv(het_table, "results/heterozygosity.csv")
+
+readr::write_csv(inbreeding, "results/inbreeding_individuals.csv")
+
+readr::write_csv(richness, "results/allelic_richness.csv")
+
+readr::write_csv(hwe_populations, "results/hwe_populations.csv")
+
+readr::write_csv(sfs_table, "results/sfs_IS_Con.csv")
+
+list.files("results", pattern = "[.]csv$")
+```
